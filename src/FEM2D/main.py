@@ -83,6 +83,9 @@ F = fem2d.apply_traction_boundary_conditions(
 # 6. Apply displacement constraints and solve KU = F.
 K, F = fem2d.apply_essential_boundary_conditions(K, F, fix_nodes)
 U = np.linalg.solve(K, F)
+
+
+
 print('Problem:', active_problem)
 print('Mesh:', settings['mesh_file'])
 print('Number of nodes:', total_nodes)

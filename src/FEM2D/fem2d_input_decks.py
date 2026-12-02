@@ -70,4 +70,22 @@ problem_settings = {
         'convergence': False
     },
 
+
+
+    # Problem 4: custom problem
+    'nonlinear_shear': {
+        'model_characteristics': [10.0, 2.0, 5.0],  # [length L, height H, tip load P]
+        'mesh_file': '2d_nonlinear_shear/model_2d_nonlinear_shear1.k',
+        'material_properties': ['neohookean',1.0e2, 0.25],
+        'integration_order': 2,
+        'dirichlet': {'FIXED_BOTTOM': (1, 1), 'PRESCRIBED_TOP': (1, 0)},
+        'dirichlet_values': {'FIXED_BOTTOM': (0.0, 0.0), 'PRESCRIBED_TOP': (0.2, 0)},
+        'pesudo time': 1,
+        'pesudo step': 20,
+        'max_iterations': 30,
+        'body_force': (0.0, 0.0),
+        'title': 'Nonlinear Shear',
+        '2d_problem_type': 'plane_strain',
+        'convergence': False
+    },
 }

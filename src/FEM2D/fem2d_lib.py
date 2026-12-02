@@ -7,6 +7,8 @@
 # *                         Copyright (c) 2026                                 *
 # *                                                                            *
 # ******************************************************************************
+import csv
+
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.tri as mtri
@@ -776,3 +778,367 @@ def calculate_convergence(
     print(f'Average L2 convergence rate: {np.mean(l2_rates):.4f}')
     print(f'Average Energy convergence rate: {np.mean(energy_rates):.4f}')
     plot_convergence(log_h_vals, log_l2_errors, log_energy_errors, output_path) 
+
+
+
+def neo_hookean(F, mu, lam):
+    det_F = np.linalg.det(F)
+    C = F.T @ F
+    C_inv = np.linalg.inv(C)
+    log_det_F = np.log(det_F)
+
+    S = mu * np.eye(2) + (lam * log_det_F - mu) * C_inv
+
+    C_SE_IJKL = np.zeros((2, 2, 2, 2))
+    for I in range(2):
+        for J in range(2):
+            for K in range(2):
+                for L in range(2):
+                    C_SE_IJKL[I, J, K, L] = (
+                        lam * C_inv[I, J] * C_inv[K, L]
+                        + (mu - lam * log_det_F) * (
+                            C_inv[I, K] * C_inv[J, L]
+                            + C_inv[I, L] * C_inv[J, K]
+                        )
+                    )
+
+    return S, C_SE_IJKL
+
+
+def push_forward_stress(S, F):
+    J = np.linalg.det(F)
+    sigma = (F @ S @ F.T) / J
+    return sigma
+
+
+def pull_back_stress(sigma, F):
+    J = np.linalg.det(F)
+    F_inv = np.linalg.inv(F)
+    S = J * (F_inv @ sigma @ F_inv.T)
+    return S
+
+def push_forward_cijkl(C_SE_IJKL, F):
+    J = np.linalg.det(F)
+    C_trusdell_ijkl = np.zeros((2,2,2,2))
+    for i in range(2):
+        for j in range(2):
+            for k in range(2):
+                for l in range(2):
+                    for a in range(2):
+                        for b in range(2):
+                            for c in range(2):
+                                for d in range(2):
+                                    C_trusdell_ijkl[i,j,k,l] += F[i,a] * F[j,b] * C_SE_IJKL[a,b,c,d] * F[k,c] * F[l,d]
+    C_trusdell_ijkl  =  C_trusdell_ijkl/J
+    return C_trusdell_ijkl
+
+
+
+def pull_back_cijkl(C_trusdell_ijkl, F):
+    J = np.linalg.det(F)
+    C_SE_IJKL = np.zeros((2,2,2,2))
+    F_inv = np.linalg.inv(F)
+    for i in range(2):
+        for j in range(2):
+            for k in range(2):
+                for l in range(2):
+                    for a in range(2):
+                        for b in range(2):
+                            for c in range(2):
+                                for d in range(2):
+                                    C_SE_IJKL[i,j,k,l] += F_inv[i,a] * F_inv[j,b] * C_trusdell_ijkl[a,b,c,d] * F_inv[k,c] * F_inv[l,d]
+    C_SE_IJKL = C_SE_IJKL * J
+    return C_SE_IJKL
+
+def voigt_notation_strain(E):
+    """
+    Convert a 2x2 strain tensor to Voigt notation (3x1 vector for 2D).
+    """
+    return np.array([E[0,0], E[1,1], 2*E[0,1]])
+
+def voigt_notation_stress(sigma):
+    """
+    Convert a 2x2 stress tensor to Voigt notation (3x1 vector for 2D).
+    """
+    return np.array([sigma[0,0], sigma[1,1], sigma[0,1]])
+
+def voigt_notation_material_moduli(cijkl):
+    """
+    Convert a 2x2x2x2 elasticity tensor to Voigt notation (3x3 matrix for 2D).
+    """
+    D = np.zeros((3,3))
+    voigt_indices = [(0,0), (1,1), (0,1)]
+    for i, (I,J) in enumerate(voigt_indices):
+        for j, (K,L) in enumerate(voigt_indices):
+            D[i,j] = cijkl[I,J,K,L]
+    return D
+
+
+def get_element_k_and_f_int(current_coords, initial_coords, gauss_points, gauss_weights, material_props):
+    """Return the Q4 element stiffness matrix and body-force vector."""
+    ke = np.zeros((8, 8))
+    ke_mat = np.zeros((8, 8))
+    ke_geo = np.zeros((8, 8))
+    fe = np.zeros(8)
+
+    for xi, weight_xi in zip(gauss_points, gauss_weights):
+        for eta, weight_eta in zip(gauss_points, gauss_weights):
+
+            # Shape functions and their parametric derivatives
+            N, dNdxi, dNdeta = shapefunctions_q4(xi, eta)
+
+            # Jacobian matrix 
+            # [ \partial x/partial \xi             \partial x/partial \eta ]
+            # [ \partial y/partial \xi             \partial y/partial \eta ]
+            dxdxi = np.zeros((2, 2))
+            dXdxi = np.zeros((2, 2))
+            x_gauss = 0
+            y_gauss = 0
+            for i in range(4):
+                dxdxi[0, 0] += dNdxi[i] * current_coords[i, 0]
+                dxdxi[0, 1] += dNdeta[i] * current_coords[i, 0]
+                dxdxi[1, 0] += dNdxi[i] * current_coords[i, 1]
+                dxdxi[1, 1] += dNdeta[i] * current_coords[i, 1]
+                dXdxi[0, 0] += dNdxi[i] * initial_coords[i, 0]
+                dXdxi[0, 1] += dNdeta[i] * initial_coords[i, 0]
+                dXdxi[1, 0] += dNdxi[i] * initial_coords[i, 1]
+                dXdxi[1, 1] += dNdeta[i] * initial_coords[i, 1]
+                x_gauss += N[i] * current_coords[i, 0]
+                y_gauss += N[i] * current_coords[i, 1]
+
+            Fmat = dxdxi @ np.linalg.inv(dXdxi)
+            lembda = material_props['lambda']
+            mu = material_props['mu']
+            if material_props['type'] == 'neo_hookean':
+                S, C_SE_IJKL = neo_hookean(Fmat,  mu, lembda)
+
+            # shape function derivatives with respect to physical coordinates
+            detJ = np.linalg.det(dxdxi)
+            invJ = np.linalg.inv(dxdxi)
+
+            # Compute the derivatives of shape functions with respect to physical coordinates
+            dNdx = invJ.T @ np.array([dNdxi, dNdeta])
+
+            B = np.zeros((3, 8))
+            N_matrix = np.zeros((2, 8))
+            for i in range(4):
+                B[0, 2 * i] = dNdx[0, i]
+                B[1, 2 * i + 1] = dNdx[1, i]
+                B[2, 2 * i] = dNdx[1, i]
+                B[2, 2 * i + 1] = dNdx[0, i]
+                N_matrix[0, 2 * i] = N[i]
+                N_matrix[1, 2 * i + 1] = N[i]
+
+            sigma = push_forward_stress(S, Fmat)
+            cijkl = push_forward_cijkl(C_SE_IJKL, Fmat)
+            sigma_voigt = voigt_notation_stress(sigma)
+            D_mat = voigt_notation_material_moduli(cijkl)
+
+            dV = detJ * weight_xi * weight_eta
+
+            # Material stiffness
+            ke_mat += (B.T @ D_mat @ B) * dV
+
+            # geometric stiffness
+            H = np.zeros((8, 8))
+            for i in range(4):
+                for j in range(4):
+                    g_ij = dNdx[:, i] @ sigma @ dNdx[:, j]
+                    ke_geo[2 * i,     2 * j]     += g_ij * dV
+                    ke_geo[2 * i + 1, 2 * j + 1] += g_ij * dV
+            # internal force 
+            fe += B.T @ sigma_voigt * detJ * weight_xi * weight_eta
+    ke = ke_mat + ke_geo
+    return ke, fe
+
+def get_K_fint_updated_lagrangian(
+    total_nodes, current_coords, initial_coords,total_element, elements, material_props, gauss_points, gauss_weights, 
+    body_force
+):
+    """Assemble the global stiffness matrix K and body-force vector F."""
+    degrees_of_freedom_per_node = 2
+    K = np.zeros((degrees_of_freedom_per_node * total_nodes,
+                  degrees_of_freedom_per_node * total_nodes))
+
+    fint = np.zeros(2 * total_nodes)
+    for e in range(total_element):
+        # node IDs in the e-th element, like 1 3 5 6 
+        element = elements[e]
+
+        # node coordinates for the e-th element
+        current_element_coordinates = current_coords[element]
+        initial_element_coordinates = initial_coords[element]
+        # calculate the elment k and f for the e-th element
+        ke, fe = get_element_k_and_f_int(current_element_coordinates, initial_element_coordinates, gauss_points, gauss_weights, material_props)
+
+        for i in range(4):
+            
+            for dof_a in range(degrees_of_freedom_per_node):
+
+                # global node id
+                row = degrees_of_freedom_per_node * element[i] + dof_a
+
+                # local node id
+                local_dof_a = degrees_of_freedom_per_node * i + dof_a
+
+                fint[row] += fe[local_dof_a]
+
+                for j in range(4):
+
+                    for dof_b in range(degrees_of_freedom_per_node):
+
+                        # global node id for the b-th local node
+                        column = degrees_of_freedom_per_node * element[j] + dof_b
+
+                        # local node id for the b-th local node
+                        local_dof_b = degrees_of_freedom_per_node * j + dof_b
+
+                        # local node id for the b-th local node
+                        K[row, column] += ke[local_dof_a, local_dof_b]
+    return K, fint
+
+
+def get_element_fext(current_coords, gauss_points, gauss_weights, body_force):
+    """Return the Q4 element body-force vector in the current configuration."""
+    fe_ext = np.zeros(8)
+
+    for xi, weight_xi in zip(gauss_points, gauss_weights):
+        for eta, weight_eta in zip(gauss_points, gauss_weights):
+            N, dNdxi, dNdeta = shapefunctions_q4(xi, eta)
+
+            dN_dxi = np.column_stack((dNdxi, dNdeta))
+            dxdxi = current_coords.T @ dN_dxi
+            detJ = np.linalg.det(dxdxi)
+            if detJ <= 0:
+                raise ValueError("Nonpositive current element Jacobian.")
+
+            dV = detJ * weight_xi * weight_eta
+            x_gauss, y_gauss = N @ current_coords
+            bx, by = body_force(x_gauss, y_gauss)
+
+            for i in range(4):
+                fe_ext[2 * i]     += N[i] * bx * dV
+                fe_ext[2 * i + 1] += N[i] * by * dV
+
+    return fe_ext
+
+def get_fext_updated_lagrangian(
+    total_nodes, coords, total_element, elements,
+    gauss_points, gauss_weights, body_force,
+):
+    """Assemble the global body-force vector using current coordinates."""
+    degrees_of_freedom_per_node = 2
+    fext = np.zeros(degrees_of_freedom_per_node * total_nodes)
+
+    for e in range(total_element):
+        element = elements[e]
+        element_coordinates = coords[element]
+        fe_ext = get_element_fext(
+            element_coordinates, gauss_points, gauss_weights, body_force,
+        )
+
+        for i in range(4):
+            for dof_a in range(degrees_of_freedom_per_node):
+                row = degrees_of_freedom_per_node * element[i] + dof_a
+                local_dof_a = degrees_of_freedom_per_node * i + dof_a
+                fext[row] += fe_ext[local_dof_a]
+
+    return fext
+
+
+def initialize_ul_history(path):
+    """Start a CSV history for the initially unloaded shear block."""
+    with open(path, 'w', newline='') as history_file:
+        writer = csv.writer(history_file)
+        writer.writerow([
+            't', 'u1_top_right', 'u2_top_right',
+            'S11', 'S22', 'S12', 'newton_corrections', 'residual_norm',
+        ])
+        writer.writerow([0.0] * 8)
+
+
+def append_ul_history(
+    path, t, initial_coords, coords, sample_nodes, gauss_point,
+    mu, lam, iteration, residual_norm,
+):
+    """Append one converged step to the CSV."""
+    y = initial_coords[:, 1]
+    top_nodes = np.flatnonzero(np.isclose(y, y.max()))
+    top_right = top_nodes[np.argmax(initial_coords[top_nodes, 0])]
+    u1, u2 = coords[top_right] - initial_coords[top_right]
+
+    _, dNdxi, dNdeta = shapefunctions_q4(gauss_point, gauss_point)
+    dN_dxi = np.column_stack((dNdxi, dNdeta))
+    dX_dxi = initial_coords[sample_nodes].T @ dN_dxi
+    dx_dxi = coords[sample_nodes].T @ dN_dxi
+    F = np.linalg.solve(dX_dxi.T, dx_dxi.T).T
+    S, _ = neo_hookean(F, mu, lam)
+
+    with open(path, 'a', newline='') as history_file:
+        csv.writer(history_file).writerow([
+            t, u1, u2, S[0, 0], S[1, 1], S[0, 1], iteration, residual_norm,
+        ])
+
+
+def plot_ul_history(csv_path, output_path):
+    """Plot displacement and stress histories from a completed CSV."""
+    data = np.genfromtxt(csv_path, delimiter=',', names=True, ndmin=1)
+    fig, (displacement_ax, stress_ax) = plt.subplots(2, 1, sharex=True)
+    for field, label in [('u1_top_right', '$u_1$'), ('u2_top_right', '$u_2$')]:
+        displacement_ax.plot(data['t'], data[field], label=label)
+    for field, label in [('S11', '$S_{11}$'), ('S22', '$S_{22}$'), ('S12', '$S_{12}$')]:
+        stress_ax.plot(data['t'], data[field], label=label)
+    displacement_ax.set_ylabel('Top-right displacement')
+    stress_ax.set_ylabel('Second Piola–Kirchhoff stress')
+    stress_ax.set_xlabel('Pseudo-time')
+    displacement_ax.legend()
+    stress_ax.legend()
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=300)
+    plt.close(fig)
+
+
+
+def write_ul_mesh_outputs(initial_coords, elements, frame_path, frame_steps, dt, output_dir):
+    """Save a final mesh overlay and encode an MP4 from saved nodal coordinates."""
+    from matplotlib.animation import FFMpegWriter
+
+    lower = initial_coords.min(axis=0)
+    upper = initial_coords.max(axis=0)
+    for step in np.unique(frame_steps):
+        coords = np.load(frame_path / f'{step}.npy')
+        lower = np.minimum(lower, coords.min(axis=0))
+        upper = np.maximum(upper, coords.max(axis=0))
+
+    margin = 0.08 * np.max(upper - lower)
+    closed_elements = np.column_stack((elements, elements[:, 0]))
+    fig, ax = plt.subplots(figsize=(7, 5))
+    try:
+        ax.set(xlim=(lower[0] - margin, upper[0] + margin),
+               ylim=(lower[1] - margin, upper[1] + margin),
+               xlabel='$x_1$', ylabel='$x_2$', aspect='equal')
+        current_lines = []
+        for index, nodes in enumerate(closed_elements):
+            ax.plot(*initial_coords[nodes].T, '--', color='0.55',
+                    label='Reference' if index == 0 else None)
+            line, = ax.plot(*coords[nodes].T, color='#0072B2',
+                            label='Current' if index == 0 else None)
+            current_lines.append(line)
+        ax.legend()
+
+        steps = frame_steps[-1]
+        ax.set_title(f'Final configuration at t = {steps * dt:g}')
+        fig.savefig(output_dir / f'mesh_overlay_{steps}_steps.png',
+                    dpi=300, bbox_inches='tight')
+
+        writer = FFMpegWriter(fps=10, codec='libx264', extra_args=['-pix_fmt', 'yuv420p'])
+        movie_path = output_dir / f'mesh_{steps}_steps.mp4'
+        with writer.saving(fig, str(movie_path), dpi=160):
+            for step in frame_steps:
+                coords = np.load(frame_path / f'{step}.npy')
+                for line, nodes in zip(current_lines, closed_elements):
+                    line.set_data(*coords[nodes].T)
+                ax.set_title(f'Pseudo-time t = {step * dt:.3f}')
+                writer.grab_frame()
+    finally:
+        plt.close(fig)

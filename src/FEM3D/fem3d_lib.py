@@ -629,3 +629,100 @@ def plot_results(path, xy, elements, U, title):
     fig.tight_layout()
     fig.savefig(path, dpi=150)
     plt.close(fig)
+
+
+
+
+def neo_hookean(F, mu, lam):
+    det_F = np.linalg.det(F)
+    C = F.T @ F
+    C_inv = np.linalg.inv(C)
+    log_det_F = np.log(det_F)
+
+    S = mu * np.eye(3) + (lam * log_det_F - mu) * C_inv
+
+    C_SE_IJKL = np.zeros((3, 3, 3, 3))
+    for I in range(3):
+        for J in range(3):
+            for K in range(3):
+                for L in range(3):
+                    C_SE_IJKL[I, J, K, L] = (
+                        lam * C_inv[I, J] * C_inv[K, L]
+                        + (mu - lam * log_det_F) * (
+                            C_inv[I, K] * C_inv[J, L]
+                            + C_inv[I, L] * C_inv[J, K]
+                        )
+                    )
+
+    return S, C_SE_IJKL
+
+
+def push_forward_stress(S, F):
+    J = np.linalg.det(F)
+    sigma = (F @ S @ F.T) / J
+    return sigma
+
+
+def pull_back_stress(sigma, F):
+    J = np.linalg.det(F)
+    F_inv = np.linalg.inv(F)
+    S = J * (F_inv @ sigma @ F_inv.T)
+    return S
+
+def push_forward_cijkl(C_SE_IJKL, F):
+    J = np.linalg.det(F)
+    C_trusdell_ijkl = np.zeros((3,3,3,3))
+    for i in range(3):
+        for j in range(3):
+            for k in range(3):
+                for l in range(3):
+                    for a in range(3):
+                        for b in range(3):
+                            for c in range(3):
+                                for d in range(3):
+                                    C_trusdell_ijkl[i,j,k,l] += F[i,a] * F[j,b] * C_SE_IJKL[a,b,c,d] * F[k,c] * F[l,d]
+    C_trusdell_ijkl  =  C_trusdell_ijkl/J
+    return C_trusdell_ijkl
+
+
+
+def pull_back_cijkl(C_trusdell_ijkl, F):
+    J = np.linalg.det(F)
+    C_SE_IJKL = np.zeros((3,3,3,3))
+    F_inv = np.linalg.inv(F)
+    for i in range(3):
+        for j in range(3):
+            for k in range(3):
+                for l in range(3):
+                    for a in range(3):
+                        for b in range(3):
+                            for c in range(3):
+                                for d in range(3):
+                                    C_SE_IJKL[i,j,k,l] += F_inv[i,a] * F_inv[j,b] * C_trusdell_ijkl[a,b,c,d] * F_inv[k,c] * F_inv[l,d]
+    C_SE_IJKL = C_SE_IJKL * J
+    return C_SE_IJKL
+
+def voigt_notation_strain(E):
+    """
+    Convert a 3x3 strain tensor to Voigt notation (3x1 vector for 2D).
+    """
+    return np.array([E[0,0], E[1,1], E[2,2],  2*E[1,2], 2*E[0,2], 2*E[0,1]])
+
+def voigt_notation_stress(sigma):
+    """
+    Convert a 3x3 stress tensor to Voigt notation (3x1 vector for 2D).
+    """
+    return np.array([sigma[0,0], sigma[1,1], sigma[2,2], sigma[1,2], sigma[0,2], sigma[0,1]])
+
+def voigt_notation_dmat(cijkl):
+    """
+    Convert a 3x3x3x3 elasticity tensor to Voigt notation (6x6 matrix for 2D).
+    """
+    D = np.zeros((6,6))
+    voigt_indices = [(0,0), (1,1), (2,2), (1,2), (0,2), (0,1)]
+    for i, (I,J) in enumerate(voigt_indices):
+        for j, (K,L) in enumerate(voigt_indices):
+            D[i,j] = cijkl[I,J,K,L]
+    return D
+
+
